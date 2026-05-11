@@ -1,146 +1,188 @@
-# Snake-RepairLLaMA — Baseline Evaluation
+# Snake-RepairLLaMA
 
-Baseline numbers for **vanilla `codellama/CodeLlama-7b-Python-hf`** (no LoRA, no fine-tuning) on the same QuixBugs / BugsInPy IR4-OR2 evaluation sets used to benchmark our trained adapter. Establishes the "did fine-tuning actually help?" reference point.
+**A LoRA-fine-tuned 7-billion-parameter open model for automated Python bug repair, competitive with proprietary cloud APIs at a fraction of the cost.**
+
+This is the public artifact repository for our final-year project at FAST-NUCES Karachi, in which we reproduce and adapt the RepairLLaMA (Silva et al., 2024) recipe — originally developed for Java — to Python. The repo contains the trained adapter, the cleaned dataset description, the inference scripts for all four compared models, the docker-based plausibility harness, and the full benchmark results.
+
+---
+
+## Headline result
+
+Snake-RepairLLaMA fine-tunes `codellama/CodeLlama-7b-hf` with a 16.8 MB LoRA adapter (4.19 M trainable parameters) on 89,553 single-function Python bug-fix pairs. We benchmark it against three baselines under identical inference protocol (10 candidates per bug, sampling at temperature 1.0).
+
+| Model | Params | QuixBugs Top-10 EM | BugsInPy Top-10 EM | BugsInPy Plaus@10 (71-bug anchor) |
+|---|---:|---:|---:|---:|
+| Vanilla CodeLlama-7B (no fine-tune) | 7 B | 10.0% | 0.0% | 33.8% |
+| Kimi Moonshot v1-8K (cloud API) | proprietary | **80.0%** | 10.6% | 33.8% |
+| Google Gemini 2.5 Flash (cloud API) | proprietary | 75.0% | 12.4% | 40.8% |
+| **Snake-RepairLLaMA (ours)** | **7 B** | **80.0%** | **14.3%** | **50.7%** |
+
+Snake-RepairLLaMA ties Kimi for the top Top-10 Exact on QuixBugs and **leads BugsInPy plausibility by approximately 10 percentage points** over the next-best proprietary model on the 71-bug docker-reproducible anchor set. Vanilla CodeLlama with no adapter solves zero BugsInPy bugs by exact match at any K, isolating the contribution of fine-tuning.
+
+Total cloud-compute spend across the entire project: **approximately fifty US dollars**.
+
+---
 
 ## Why this repo exists
 
-The first Snake-RepairLLaMA training run produced poor numbers on QuixBugs/BugsInPy. We cannot tell whether that means **(a)** training hurt the model or **(b)** the task is just hard for a 7B model — without knowing what the **untrained base model** scores on the same prompts. This repo measures **(b)**.
+The original RepairLLaMA paper established a state-of-the-art APR fine-tuning recipe but evaluated only on Java. Python is the most widely used programming language in the world, and there was no public reproduction of the RepairLLaMA approach for Python before this work. This project produces:
 
-## Eval sets
+1. The first Python adaptation of the RepairLLaMA IR4 / OR2 + LoRA recipe.
+2. The largest cleaned Python APR dataset we are aware of (89,553 single-function bug-fix pairs from three sources, IR4/OR2 ready).
+3. A trained adapter publicly hosted on Hugging Face: [`alisuleman525/snake-repairllama-7b-fim-run3`](https://huggingface.co/alisuleman525/snake-repairllama-7b-fim-run3).
+4. A docker-based plausibility harness that successfully reproduces 71 of 161 BugsInPy bugs end-to-end, addressing the dataset-rot problem documented by [Aguilar et al. 2023](AguilarETAL23ReproducingBugsInPy.pdf).
+5. Honest head-to-head benchmarks against three baselines (vanilla CodeLlama, Kimi v1-8K, Gemini 2.5 Flash) under identical protocol.
 
-Both are converted to the **same IR4 (input) / OR2 (output) JSONL schema** so a single inference + metrics pipeline works for both.
+---
 
-| File | Bugs | Source | Notes |
-|---|---|---|---|
-| `data/quixbugs_eval.jsonl` | 40 | [`Muennighoff/quixbugs`](https://huggingface.co/datasets/Muennighoff/quixbugs) | Single-function algorithmic bugs. 4 are pure-insertion → anchored on preceding context line. |
-| `data/bugsinpy_eval.jsonl` | 196 | BugsInPy, filtered to single-function intra-procedural bugs | Original set from prior run. **35 rows have corrupted gold OR2** — see verified file below. |
-| `data/bugsinpy_eval_verified.jsonl` | 161 | Subset of the above where gold OR2 round-trips against the actual fixed-commit file | **Use this for plausibility evaluation.** Verified by `src/build_verified_eval.py` against locally-cloned BugsInPy repos. Dropped-bug list lives in `data/bugsinpy_eval_verified.dropped.txt`. |
+## Quick start
 
-### Schema (per row)
+### 1. Clone with submodules
 
-```json
-{
-  "bug_id": "quixbugs/bitcount",
-  "project": "quixbugs",
-  "function_name": "bitcount",
-  "input": "<IR4 prompt with # Buggy code: + <FILL_ME>>",
-  "output": "<OR2: the lines that replace <FILL_ME>>",
-  "buggy_function": "<full original buggy fn>",
-  "tests": "..."         // QuixBugs only — assertions, for plausible-pass eval
+```bash
+git clone --recurse-submodules https://github.com/AhsanAli-exe/SnakeLlama-PEFT-APR-Python-.git
+cd SnakeLlama-PEFT-APR-Python-
+```
+
+If you forgot `--recurse-submodules`:
+```bash
+git submodule update --init --recursive
+```
+
+### 2. Install Python dependencies
+
+```bash
+pip install -r requirements.txt
+```
+
+### 3. Run inference with the trained adapter
+
+The trained LoRA adapter loads on top of the publicly downloadable `codellama/CodeLlama-7b-hf` base model. Approximately 4.5 GB of GPU VRAM is sufficient under 4-bit quantization. Use the inference notebook:
+
+```
+notebooks/snakellama/01_snakellama_generations_(em,ast,compile).ipynb
+```
+
+### 4. Reproduce the commercial baselines
+
+The Kimi and Gemini inference scripts are top-level entry points. Add your own API keys (currently placeholders in the source) and run:
+
+```bash
+python run_kimi.py    --only quixbugs
+python run_kimi.py    --only bugsinpy
+python run_gemini.py  --only quixbugs
+python run_gemini.py  --only bugsinpy
+```
+
+Both scripts write generations in the same JSONL schema as the trained-adapter output, and are resume-safe (Ctrl-C and rerun).
+
+### 5. Reproduce docker plausibility (BugsInPy)
+
+Requires Docker. From the repo root:
+
+```bash
+# Build the bugsinpy-setup image (one-time, ~15 min)
+docker build -t bugsinpy-setup BugsInPy/
+
+# Run the 4-worker plausibility orchestrator for any model
+python scripts/run_bugsinpy_4workers.py --model snakellama
+```
+
+See `scripts/PANDAS_FRIEND_README.md` for the heavier pandas-only run, which is set up to be executed on a separate workstation due to its ~6-hour wall time.
+
+### 6. Re-score everything
+
+The canonical four-model comparison notebook produces all the tables, the per-bug heatmaps, the exclusive-solves lists, and the EM ∪ Plausibility union scores from the JSONLs in `results/`:
+
+```
+notebooks/comparison/01_four_model_comparison.ipynb
+```
+
+---
+
+## What's in this repo
+
+```
+.
+├── BugsInPy/                 # forked + pinned BugsInPy submodule with our Dockerfile
+├── data/                     # eval JSONLs (QuixBugs 40, BugsInPy 161 verified, 50-bug subset)
+├── train/                    # training notebook, multi-GPU script, data prep
+├── src/                      # inference, postprocess, metrics, patcher modules
+├── notebooks/                # per-model evaluation + canonical 4-model comparison
+│   ├── baseline/             #   vanilla CodeLlama scoring
+│   ├── snakellama/           #   our trained adapter scoring
+│   ├── Kimi/                 #   Kimi metrics
+│   ├── Gemini/               #   Gemini metrics
+│   └── comparison/           #   ← FOUR-MODEL COMPARISON (the main results notebook)
+├── scripts/                  # docker plausibility orchestrators, pandas pipeline, audits
+├── results/                  # per-model generations + plausibility outputs
+│   ├── codellama-baseline/
+│   ├── snakellama/
+│   ├── kimi-moonshot/
+│   ├── gemini-2.5-flash/
+│   └── reproducible_bug_ids.txt   # ← the 71-bug docker anchor set
+├── run_kimi.py               # 10-candidate Kimi inference, both datasets, resume-safe
+├── run_gemini.py             # 10-candidate Gemini inference, thinkingBudget=0, resume-safe
+├── realign_indents.py        # post-hoc indent fix for chat-model outputs
+├── context.md                # FULL project narrative (~1300 lines, day-1 to docker plausibility)
+└── README.md                 # this file
+```
+
+The deep technical narrative — every measurement decision, every dead end, every commit reference — lives in [`context.md`](context.md). The four-model comparison notebook is the canonical source for the headline tables.
+
+---
+
+## Methodology in 30 seconds
+
+We train a tiny LoRA adapter on top of frozen `CodeLlama-7B-hf` using the original RepairLLaMA paper's exact hyperparameters: rank 8, alpha 16, applied to the `q_proj` and `v_proj` attention projections only (about 4.19 million trainable parameters, 0.062 % of the base model). Training runs for one epoch over 80,597 samples at effective batch size 64 with learning rate 5e-4 cosine decay, in 4 hours 19 minutes on a single A100 80GB GPU.
+
+Inference uses the paper's protocol: 10 candidate patches per bug, sampling with temperature 1.0 and top-p 0.95, max 256 new tokens. Each generation is scored against four levels of correctness — exact match, AST match, compilable, and (where the project environment is reproducible under docker) plausible — at Top-1, Top-3, and Top-10.
+
+The input format (IR4) presents the buggy function with the buggy lines kept as `# Buggy code:` comments and a `<FILL_ME>` infill placeholder at the bug site. The output format (OR2) is just the replacement lines. Both formats are direct Python adaptations of the original Java IR4 / OR2 representations from Silva et al.
+
+---
+
+## Citing this work
+
+If you build on this repository, please cite:
+
+```bibtex
+@misc{snakerepairllama2026,
+  title  = {Snake-RepairLLaMA: A Parameter-Efficient Fine-Tuned Model
+            for Automated Program Repair in Python},
+  author = {Ahsan Ali and Ali Suleman and Muneeb Ur Rehman},
+  year   = {2026},
+  note   = {Final Year Project, FAST-NUCES Karachi.
+            Supervisor: Dr. Muhammad Rafi. Co-Supervisor: Dr. Atif Tahir.},
+  url    = {https://github.com/AhsanAli-exe/SnakeLlama-PEFT-APR-Python-}
 }
 ```
 
-### Rebuild QuixBugs from scratch
+The trained adapter is also citable directly via its HuggingFace handle:
+[`alisuleman525/snake-repairllama-7b-fim-run3`](https://huggingface.co/alisuleman525/snake-repairllama-7b-fim-run3).
 
-```bash
-python src/build_quixbugs_eval.py --output data/quixbugs_eval.jsonl
-```
+---
 
-### Why a "verified" BugsInPy file exists
+## Acknowledgements and prior work
 
-The original `filter_bugsinpy.py` (in the other repo, used to build `bugsinpy_eval.jsonl`) has bugs in its `build_ir4_or2` reconstruction:
+This project would not have been possible without three pieces of foundational work:
 
-1. **Multi-hunk diffs**: kept-context lines BETWEEN hunks are dropped from gold OR2 (e.g. `keras/40` loses an `else:` line)
-2. **Single-hunk diffs with complex `+`/`-` interleaving**: kept-context lines INSIDE the hunk can also be dropped (e.g. `ansible/7`)
+- **RepairLLaMA** by André Silva, Sen Fang, and Martin Monperrus (2024) — the original Java fine-tuning recipe we adapt to Python.
+- **CodeLlama** by Meta AI (2023) — the foundational pre-trained code model.
+- **Reproducing and Improving the BugsInPy Dataset** by Faustino Aguilar, Samuel Grayson, and Darko Marinov (UIUC, 2023) — the dataset-rot study that motivated and informed our docker plausibility pipeline.
 
-35/196 (17.9%) of rows have this problem — they would mark **any model** as failing plausibility even with a perfect prediction. `src/build_verified_eval.py` round-trips each row against the actual fixed-commit file and emits only the rows where `splice(reconstruct(IR4, gold), buggy_file) == fixed_file`. Run it yourself to regenerate:
+The BugsInPy benchmark (Widyasari et al., 2020) and the QuixBugs benchmark (Lin et al., 2017) are the standard Python APR evaluation sets we use.
 
-```bash
-python -m src.build_verified_eval --repos-dir D:/BugsInPy/repos
-```
+---
 
-To audit individual rows of either file against ground truth:
+## Project team
 
-```bash
-python -m src.verify_pipeline --bug-id keras/40
-python -m src.verify_pipeline --all
-```
+| Name | Roll # | Role |
+|---|---|---|
+| Ahsan Ali | 22K-4036 | Co-lead — training, docker plausibility, four-model evaluation |
+| Ali Suleman | 22K-4060 | Co-lead — dataset construction, baseline + adapter training, scoring metrics |
+| Muneeb Ur Rehman | 22K-4025 | Co-lead — infrastructure, distributed pandas pipeline, audits |
 
-## Running the baseline
-
-**Use Colab Free.** Three notebooks, run in order:
-
-1. **`01_baseline_codellama.ipynb`** — T4 **GPU** runtime. Generates 10 patches/bug for both datasets. CodeLlama-7B fits in ~7 GB with 8-bit. Add `HF_TOKEN` Colab Secret (CodeLlama is gated). Save outputs to Drive when done.
-2. **`02_plausibility_quixbugs.ipynb`** — **CPU** runtime. Reads generations from Drive, runs inline assertions, writes plausibility JSONL. ~3 min total.
-3. **`03_plausibility_bugsinpy.ipynb`** — **CPU** runtime. Run `setup_bugsinpy.sh` once per session (~20 min), then test bugs in chunks via `START_BUG`/`END_BUG`. Save plausibility JSONL back to Drive between sessions.
-
-Inference protocol (matches the RepairLLaMA paper):
-- 10 candidate patches per bug
-- `do_sample=True, temperature=1.0, top_p=0.95`
-- `max_new_tokens=256`
-- 8-bit via bitsandbytes
-
-## Metrics
-
-Per bug, we score each of the 10 patches on:
-
-- **exact** — generation matches gold OR2 after whitespace normalization
-- **ast** — `ast.dump()` of generation == `ast.dump()` of gold (catches reformatting)
-- **compile** — generation parses without `SyntaxError`
-- **buried** — gold appears as a substring inside the (lenient-extracted) generation. Flags "model knows the fix but can't isolate it cleanly."
-- **plausible** — patched program **passes the actual test suite**. This is the gold-standard repair metric — a patch is "plausible" if the project's tests accept it. Computed by separate notebooks (see below).
-
-Aggregated as **Top-1 / Top-3 / Top-10** (Top-K passes if any of the first K patches passes).
-
-## Plausibility testing (the gold-standard metric)
-
-Inference says "model produced text that matches gold". Plausibility says "the patched program actually works". The two notebooks below run the real tests:
-
-| Notebook | Dataset | Test mechanism | Time |
-|---|---|---|---|
-| `notebooks/02_plausibility_quixbugs.ipynb` | 40 algorithmic bugs | Inline `assert` cases, run in subprocess with timeout | ~3 min total (CPU only) |
-| `notebooks/03_plausibility_bugsinpy.ipynb` | 196 real-project bugs | BugsInPy framework: `bugsinpy-checkout` → splice patch → `bugsinpy-compile` → `bugsinpy-test`, with pyenv-managed Pythons | **~1-2 hrs per 25 bugs** (CPU only) |
-
-Both notebooks expose **`START_BUG`, `END_BUG` parameters** so you can chunk the work across multiple Colab sessions:
-
-```python
-START_BUG = 0    # i (inclusive)
-END_BUG   = 25   # j (exclusive). Resume-on-rerun is automatic.
-```
-
-For BugsInPy, run `scripts/setup_bugsinpy.sh` once per fresh Colab session — it installs pyenv + Python 3.6/3.7/3.8 and clones the BugsInPy framework (~15-25 min one-time).
-
-Output schema (`results/<dataset>_<model>_plausibility.jsonl`, one row per (bug, gen)):
-
-```json
-{
-  "bug_id": "quixbugs/bitcount",
-  "gen_idx": 0,
-  "compile_pass": true,
-  "test_pass":    true,
-  "test_status":  "pass",          // pass | fail | compile | timeout | error | checkout_failed | compile_failed
-  "stderr":       "..."            // truncated test output
-}
-```
-
-`evaluate_file(plausibility_jsonl=...)` ingests this and emits Top-K plausible alongside exact/AST/compile.
-
-## Layout
-
-```
-snake-repairllama-baseline/
-├── data/                                   # IR4/OR2 eval sets (committed)
-│   ├── quixbugs_eval.jsonl                 # 40 bugs
-│   └── bugsinpy_eval.jsonl                 # 196 bugs
-├── src/
-│   ├── build_quixbugs_eval.py              # HF dataset → IR4/OR2 JSONL
-│   ├── inference.py                        # generate N patches/bug
-│   ├── patcher.py                          # splice generated patch back into source
-│   ├── postprocess.py                      # extract OR2 from raw model output
-│   ├── metrics.py                          # exact / ast / compile / buried / plausible
-│   └── runners/
-│       ├── quixbugs.py                     # inline-assertion plausibility runner
-│       └── bugsinpy.py                     # bugsinpy-framework plausibility runner
-├── notebooks/
-│   ├── 01_baseline_codellama.ipynb         # T4 GPU: generate patches
-│   ├── 02_plausibility_quixbugs.ipynb      # CPU: run QuixBugs tests, slice with i,j
-│   └── 03_plausibility_bugsinpy.ipynb      # CPU: run BugsInPy tests, slice with i,j
-├── scripts/
-│   └── setup_bugsinpy.sh                   # one-time pyenv + framework setup for Colab
-├── results/                                # generations + plausibility (gitignored)
-└── requirements.txt
-```
-
-## Next step (after this baseline)
-
-Retrain the adapter on Vertex AI with paper-aligned config — LoRA r=16, alpha=32, all 7 linear modules, `eval_strategy="steps"`, `load_best_model_at_end=True`. Then re-run this exact notebook with the adapter loaded on top of CodeLlama and compare to the baseline numbers.
+**Supervisor**: Dr. Muhammad Rafi  •  **Co-Supervisor**: Dr. Atif Tahir
+**Institution**: National University of Computer and Emerging Sciences, FAST School of Computing, Karachi Campus
+**Term**: Spring 2026

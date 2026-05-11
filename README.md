@@ -179,8 +179,8 @@ The BugsInPy benchmark (Widyasari et al., 2020) and the QuixBugs benchmark (Lin 
 
 | Name | Roll # | Role |
 |---|---|---|
-| Ahsan Ali | 22K-4036 | Co-lead — training, docker plausibility, four-model evaluation |
-| Ali Suleman | 22K-4060 | Co-lead — dataset construction, baseline + adapter training, scoring metrics |
+| Ahsan Ali | 22K-4036 | Co-lead —  dataset construction, benchmarking, scoring metrics, documentation|
+| Ali Suleman | 22K-4060 | Co-lead — training, docker plausibility, four-model evaluation |
 | Muneeb Ur Rehman | 22K-4025 | Co-lead — infrastructure, distributed pandas pipeline, audits |
 
 **Supervisor**: Dr. Muhammad Rafi  •  **Co-Supervisor**: Dr. Atif Tahir
